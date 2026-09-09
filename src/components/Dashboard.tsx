@@ -5,8 +5,17 @@ import QRCode from 'react-qr-code';
 
 type Tab = 'dashboard' | 'security' | 'features' | 'settings';
 
+type BotStatus = 'offline' | 'connecting' | 'online';
+
+function normalizeStatus(raw: unknown): BotStatus {
+  if (raw === 'online') return 'online';
+  if (raw === 'connecting' || raw === 'starting') return 'connecting';
+  return 'offline';
+}
+
 export default function Dashboard() {
-  const [status, setStatus] = useState<'offline' | 'starting' | 'online'>('offline');
+  const [status, setStatus] = useState<BotStatus>('offline');
+  const [statusMessage, setStatusMessage] = useState('Disconnected');
   const [activeTab, setActiveTab] = useState<Tab>('dashboard');
   const [showPairingModal, setShowPairingModal] = useState(false);
   const [phoneNumber, setPhoneNumber] = useState('');
@@ -28,54 +37,84 @@ export default function Dashboard() {
       try {
         const res = await fetch('/api/whatsapp/status');
         const data = await res.json();
-        
-        if (data.status !== status) {
-          setStatus(data.status);
-          addLog(`[SYSTEM] Bot status: ${data.status}`);
+        const nextStatus = normalizeStatus(data.status);
+
+        setStatus((prev) => {
+          if (prev !== nextStatus) {
+            addLog(`[SYSTEM] Bot status: ${nextStatus}`);
+          }
+          return nextStatus;
+        });
+
+        if (typeof data.message === 'string' && data.message) {
+          setStatusMessage(data.message);
         }
-        
+
         if (data.qr && linkMethod === 'qr' && pairingState !== 'qr') {
            setPairingCode(data.qr);
            setPairingState('qr');
            addLog('[AUTH] New QR code received.');
         } else if (data.qr && linkMethod === 'qr') {
-           setPairingCode(data.qr); // Update silently
+           setPairingCode(data.qr);
+        } else if (!data.qr && pairingState === 'generating' && linkMethod === 'qr' && nextStatus === 'online') {
+           setPairingState('idle');
         }
-        
-        if (data.status === 'online' && (pairingState === 'qr' || pairingState === 'code')) {
+
+        if (data.qr && pairingState === 'generating' && linkMethod === 'qr') {
+           setPairingCode(data.qr);
+           setPairingState('qr');
+           addLog('[AUTH] New QR code received.');
+        }
+
+        if (nextStatus === 'online' && (pairingState === 'qr' || pairingState === 'code' || pairingState === 'generating')) {
            closePairingModal();
            addLog('[SUCCESS] Paired successfully!');
         }
 
-      } catch (e) {
-        // console.error(e)
+      } catch {
+        setStatusMessage('Cannot reach bot API');
       }
     };
     
-    // Initial fetch
     fetchStatus();
-    const int = setInterval(fetchStatus, 3000);
+    const int = setInterval(fetchStatus, 2000);
     return () => clearInterval(int);
-  }, [status, linkMethod, pairingState]);
+  }, [linkMethod, pairingState]);
 
   const handleStart = async () => {
-    setStatus('starting');
+    setStatus('connecting');
+    setStatusMessage('Starting Baileys connection...');
     addLog('[SYSTEM] Booting core engine...');
     try {
       await fetch('/api/whatsapp/start', { method: 'POST' });
-    } catch (e) {
+    } catch {
+      setStatus('offline');
       addLog('[ERROR] Failed to start bot.');
     }
   };
 
   const handleStop = async () => {
     setStatus('offline');
+    setStatusMessage('Offline (stopped)');
     addLog('[SYSTEM] Terminating connection...');
     try {
       await fetch('/api/whatsapp/stop', { method: 'POST' });
       addLog('[SUCCESS] Bot disconnected safely.');
-    } catch (e) {
+    } catch {
       addLog('[ERROR] Failed to stop bot.');
+    }
+  };
+
+  const handleRestart = async () => {
+    setStatus('connecting');
+    setStatusMessage('Restarting...');
+    addLog('[SYSTEM] Restarting WhatsApp engine...');
+    try {
+      await fetch('/api/whatsapp/restart', { method: 'POST' });
+      addLog('[SUCCESS] Restart requested.');
+    } catch {
+      setStatus('offline');
+      addLog('[ERROR] Failed to restart bot.');
     }
   };
 
@@ -145,12 +184,27 @@ export default function Dashboard() {
         </div>
 
         <div className="mt-auto hidden md:block">
-           <div className={`p-4 rounded-xl border ${status === 'online' ? 'bg-emerald-500/10 border-emerald-500/20' : 'bg-neutral-900 border-neutral-800'}`}>
+           <div className={`p-4 rounded-xl border ${
+             status === 'online'
+               ? 'bg-emerald-500/10 border-emerald-500/20'
+               : status === 'connecting'
+                 ? 'bg-amber-500/10 border-amber-500/20'
+                 : 'bg-neutral-900 border-neutral-800'
+           }`}>
              <p className="text-xs font-medium text-neutral-400 mb-1">System Status</p>
              <div className="flex items-center gap-2">
-               <span className={`w-2 h-2 rounded-full ${status === 'online' ? 'bg-emerald-500 animate-pulse' : 'bg-red-500'}`} />
-               <span className="text-sm font-medium">{status === 'online' ? 'Online' : status === 'starting' ? 'Connecting...' : 'Offline'}</span>
+               <span className={`w-2 h-2 rounded-full ${
+                 status === 'online'
+                   ? 'bg-emerald-500 animate-pulse'
+                   : status === 'connecting'
+                     ? 'bg-amber-500 animate-pulse'
+                     : 'bg-red-500'
+               }`} />
+               <span className="text-sm font-medium">
+                 {status === 'online' ? 'Online' : status === 'connecting' ? 'Connecting...' : 'Offline'}
+               </span>
              </div>
+             <p className="text-[11px] text-neutral-500 mt-2 leading-snug">{statusMessage}</p>
            </div>
         </div>
       </nav>
@@ -189,7 +243,34 @@ export default function Dashboard() {
                 <div className="space-y-8">
                   <div className="grid grid-cols-2 gap-4">
                     <ActionCard icon={<QrCode />} title="Link Device" desc="Generate QR or Pair Code" onClick={() => setShowPairingModal(true)} />
-                    <ActionCard icon={<RefreshCw />} title="Restart" desc="Reboot PM2 process" onClick={() => { addLog('[SYSTEM] Restarting process...'); setStatus('offline'); }} />
+                    <ActionCard icon={<RefreshCw />} title="Restart" desc="Reconnect WhatsApp engine" onClick={handleRestart} />
+                  </div>
+                  
+                  <div className={`rounded-2xl border p-4 flex items-start gap-3 ${
+                    status === 'online'
+                      ? 'bg-emerald-500/10 border-emerald-500/20'
+                      : status === 'connecting'
+                        ? 'bg-amber-500/10 border-amber-500/20'
+                        : 'bg-neutral-900 border-neutral-800'
+                  }`}>
+                    <span className={`mt-1 w-2.5 h-2.5 rounded-full flex-shrink-0 ${
+                      status === 'online'
+                        ? 'bg-emerald-500 animate-pulse'
+                        : status === 'connecting'
+                          ? 'bg-amber-500 animate-pulse'
+                          : 'bg-red-500'
+                    }`} />
+                    <div>
+                      <p className="text-sm font-medium text-white">
+                        {status === 'online' ? 'Bot is live' : status === 'connecting' ? 'Bot is connecting' : 'Bot is offline'}
+                      </p>
+                      <p className="text-xs text-neutral-400 mt-1">{statusMessage}</p>
+                      {status !== 'online' && (
+                        <p className="text-xs text-neutral-500 mt-2">
+                          Use Link Device to scan a QR code or enter a pairing code, then wait until status is Online.
+                        </p>
+                      )}
+                    </div>
                   </div>
                   
                   {/* Terminal */}
