@@ -50,23 +50,15 @@ export default function Dashboard() {
           setStatusMessage(data.message);
         }
 
-        if (data.qr && linkMethod === 'qr' && pairingState !== 'qr') {
-           setPairingCode(data.qr);
-           setPairingState('qr');
-           addLog('[AUTH] New QR code received.');
-        } else if (data.qr && linkMethod === 'qr') {
-           setPairingCode(data.qr);
-        } else if (!data.qr && pairingState === 'generating' && linkMethod === 'qr' && nextStatus === 'online') {
-           setPairingState('idle');
+        if (data.qr && showPairingModal && linkMethod === 'qr') {
+          setPairingCode(data.qr);
+          if (pairingState === 'idle' || pairingState === 'generating') {
+            setPairingState('qr');
+            addLog('[AUTH] New QR code received.');
+          }
         }
 
-        if (data.qr && pairingState === 'generating' && linkMethod === 'qr') {
-           setPairingCode(data.qr);
-           setPairingState('qr');
-           addLog('[AUTH] New QR code received.');
-        }
-
-        if (nextStatus === 'online' && (pairingState === 'qr' || pairingState === 'code' || pairingState === 'generating')) {
+        if (nextStatus === 'online' && showPairingModal && (pairingState === 'qr' || pairingState === 'code' || pairingState === 'generating')) {
            closePairingModal();
            addLog('[SUCCESS] Paired successfully!');
         }
@@ -79,7 +71,7 @@ export default function Dashboard() {
     fetchStatus();
     const int = setInterval(fetchStatus, 2000);
     return () => clearInterval(int);
-  }, [linkMethod, pairingState]);
+  }, [linkMethod, pairingState, showPairingModal]);
 
   const handleStart = async () => {
     setStatus('connecting');
